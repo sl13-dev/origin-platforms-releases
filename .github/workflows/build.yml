@@ -76,6 +76,44 @@ jobs:
             libdbus-1-dev libxdo-dev libssl-dev squashfs-tools file > /dev/null
       - uses: actions/setup-node@v4
         with: { node-version: 22 }
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - name: Build standalone engine
+        env:
+          PYTHON: python
+        run: ./scripts/build-engine.sh
+      - name: Build mp4decrypt (Bento4)
+        run: |
+          set -euo pipefail
+          BIN="$PWD/engine/bin"
+          mkdir -p "$BIN"
+          git clone -q --depth 1 --branch v1.6.0-641 https://github.com/axiomatic-systems/Bento4.git "$RUNNER_TEMP/Bento4"
+          cmake -S "$RUNNER_TEMP/Bento4" -B "$RUNNER_TEMP/bento4-build" -DCMAKE_BUILD_TYPE=Release > /dev/null
+          cmake --build "$RUNNER_TEMP/bento4-build" --target mp4decrypt --config Release -j 4 > /dev/null
+          for f in "$RUNNER_TEMP/bento4-build/mp4decrypt" "$RUNNER_TEMP/bento4-build/mp4decrypt.exe" "$RUNNER_TEMP/bento4-build/Release/mp4decrypt.exe"; do
+            if [ -f "$f" ]; then cp "$f" "$BIN/"; break; fi
+          done
+          ls -lh "$BIN"
+      - name: Bundle ffmpeg and ffprobe
+        run: |
+          set -euo pipefail
+          BIN="$PWD/engine/bin"
+          case "$RUNNER_OS-$PLATFORM" in
+            Linux-linux-x64) URL="https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-linux64-gpl.tar.xz" ;;
+            Linux-linux-arm64) URL="https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-linuxarm64-gpl.tar.xz" ;;
+            Windows-windows-x64) URL="https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip" ;;
+            *) echo "unsupported platform $RUNNER_OS-$PLATFORM" >&2; exit 1 ;;
+          esac
+          curl -fsSL "$URL" -o "$RUNNER_TEMP/ffmpeg-archive"
+          mkdir -p "$RUNNER_TEMP/ffmpeg"
+          if [ "$RUNNER_OS" = "Linux" ]; then
+            tar -xJf "$RUNNER_TEMP/ffmpeg-archive" -C "$RUNNER_TEMP/ffmpeg"
+          else
+            python -c "import zipfile,sys; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])" "$RUNNER_TEMP/ffmpeg-archive" "$RUNNER_TEMP/ffmpeg"
+          fi
+          find "$RUNNER_TEMP/ffmpeg" -maxdepth 3 -type f \( -name ffmpeg -o -name ffprobe -o -name ffmpeg.exe -o -name ffprobe.exe \) -exec cp {} "$BIN/" \;
+          chmod +x "$BIN"/ffmpeg "$BIN"/ffprobe 2>/dev/null || true
+          ls -lh "$BIN"
       - name: Install frontend dependencies
         run: |
           corepack enable
