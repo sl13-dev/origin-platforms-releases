@@ -39,6 +39,7 @@ jobs:
     steps:
       - env:
           GH_TOKEN: ${{ github.token }}
+        working-directory: .
         run: |
           gh release create "$DRAFT" --repo "$GITHUB_REPOSITORY" --draft --latest=false \
             --title "$DRAFT" --notes "Private source commit: ${{ inputs.commit }}" > /dev/null
