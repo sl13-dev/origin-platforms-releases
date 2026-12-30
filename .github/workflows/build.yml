@@ -81,7 +81,7 @@ jobs:
       - name: Build standalone engine
         env:
           PYTHON: python
-        run: ./scripts/build-engine.sh
+        run: bash scripts/build-engine.sh
       - name: Build mp4decrypt (Bento4)
         run: |
           set -euo pipefail
