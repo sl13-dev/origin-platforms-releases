@@ -1,0 +1,117 @@
+# Builds Origin Platforms for Linux and Windows from the private source repo.
+#
+# The source is fetched at one exact commit with a read-only deploy key
+# (SOURCE_DEPLOY_KEY); this repository never stores the source code.
+name: Build
+run-name: Build ${{ inputs.commit }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: Full hash of the private origin-platforms commit
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ inputs.commit }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+    working-directory: src
+
+env:
+  DRAFT: build-${{ github.run_id }}
+  CARGO_TERM_COLOR: never
+
+jobs:
+  draft:
+    name: Draft release
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$DRAFT" --repo "$GITHUB_REPOSITORY" --draft --latest=false \
+            --title "$DRAFT" --notes "Private source commit: ${{ inputs.commit }}" > /dev/null
+
+  build:
+    name: Build (${{ matrix.platform }})
+    needs: draft
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-22.04, platform: linux-x64 }
+          - { os: ubuntu-24.04-arm, platform: linux-arm64 }
+          - { os: windows-latest, platform: windows-x64 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      PLATFORM: ${{ matrix.platform }}
+    steps:
+      - uses: actions/checkout@v4
+        with: { path: .pub, persist-credentials: false }
+      - uses: ./.pub/.github/actions/source
+        with:
+          key: ${{ secrets.SOURCE_DEPLOY_KEY }}
+          commit: ${{ inputs.commit }}
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq \
+            libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf \
+            libdbus-1-dev libxdo-dev libssl-dev squashfs-tools file > /dev/null
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - name: Install frontend dependencies
+        run: |
+          corepack enable
+          cd apps/desktop
+          pnpm install --frozen-lockfile
+      - name: Compile installers
+        run: |
+          set -euo pipefail
+          cd apps/desktop
+          if [ "$RUNNER_OS" = "Linux" ]; then
+            pnpm tauri build --bundles deb,appimage
+          else
+            pnpm tauri build --bundles nsis
+          fi
+      - name: Stage artifacts
+        run: |
+          set -euo pipefail
+          mkdir -p "dist/$PLATFORM"
+          bundle="apps/desktop/src-tauri/target/release/bundle"
+          if [ "$RUNNER_OS" = "Linux" ]; then
+            for f in "$bundle"/deb/*.deb "$bundle"/appimage/*.AppImage; do
+              [ -f "$f" ] && cp "$f" "dist/$PLATFORM/${PLATFORM}_$(basename "$f")"
+            done
+          else
+            for f in "$bundle"/nsis/*-setup.exe; do
+              [ -f "$f" ] && cp "$f" "dist/$PLATFORM/${PLATFORM}_$(basename "$f")"
+            done
+          fi
+          ls -lh "dist/$PLATFORM"
+          [ -n "$(ls -A "dist/$PLATFORM")" ] || { echo "::error::no installers produced"; exit 1; }
+          (cd "dist/$PLATFORM" && sha256sum -- * > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: origin-platforms-${{ matrix.platform }}
+          path: dist/${{ matrix.platform }}/
+          if-no-files-found: error
+      - name: Keep in draft release
+        run: |
+          gh release upload "$DRAFT" "dist/$PLATFORM"/* --repo "$GITHUB_REPOSITORY" --clobber > /dev/null
+          echo "uploaded to draft $DRAFT"
